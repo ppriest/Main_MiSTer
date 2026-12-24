@@ -18,6 +18,7 @@
 
 #include "buffer.h"
 #include "mra_loader.h"
+#include "../../vf4_nvram.h"
 
 #define kBigTextSize 1024
 struct arc_struct {
@@ -72,7 +73,12 @@ void arcade_nvm_save()
 		strcat(path, nvram_name);
 
 		uint8_t *buf = new uint8_t[nvram_size];
-		if (buf)
+		if (buf && vf4_nvram_size())
+		{
+			if (vf4_nvram_get(buf) && FileSave(path, buf, nvram_size)) vf4_nvram_saved();
+			delete [] buf;
+		}
+		else if (buf)
 		{
 			printf("Request for nvram (idx=%d, size=%d) data\n", nvram_idx, nvram_size);
 
@@ -98,7 +104,18 @@ static void arcade_nvm_load()
 			memset(buf, 0, nvram_size);
 
 			strcat(path, nvram_name);
-			if (FileLoadConfig(path, buf, nvram_size))
+			if (vf4_nvram_size())
+			{
+				FileLoadConfig(path, buf, nvram_size);
+				if (vf4_nvram_put(buf))
+				{
+					char full[256] = CONFIG_DIR"/nvram/";
+					FileCreatePath(full);
+					strcat(full, nvram_name);
+					FileSave(full, buf, nvram_size);
+				}
+			}
+			else if (FileLoadConfig(path, buf, nvram_size))
 			{
 				printf("Sending nvram (idx=%d, size=%d) to core\n", nvram_idx, nvram_size);
 				user_io_set_index(nvram_idx);
@@ -1166,6 +1183,14 @@ int arcade_send_rom(const char *xml)
 		printf("arcade_send_rom: pretty error: [%s]\n", arcade_error_msg);
 	}
 	buffer_destroy(arc_info.data);
+
+	// not in the .mra: a main program without vf4_nvram.cpp would ask the core for it
+	if (vf4_nvram_size())
+	{
+		nvram_idx = 1;
+		nvram_size = vf4_nvram_size();
+		arcade_nvm_load();
+	}
 
 	// Write game ID using setname as serial
 	if (arcade_setname[0])

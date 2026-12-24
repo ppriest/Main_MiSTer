@@ -1,0 +1,102 @@
+// Virtua Fighter 4 FT's NVRAM. The game runs on the ARM and the core has nothing of it, so what MiSTer saves and loads
+// for an arcade core goes to and from the game here: the block is in a file in memory that both have mapped. Kept as
+// any other's: config/nvram/<the .mra's name>.nvm (support/arcade/mra_loader.cpp calls this).
+//
+// The game's side is src/port/pinedra/vf4_save.c of https://gitlab.com/DecompRecomp/vf4ft-recomp.
+
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "user_io.h"
+#include "vf4_nvram.h"
+
+#define ALONE "vf4ft"
+#define NAME  "/tmp/vf4_nvram"
+#define SIZE  0x9000
+
+struct shared				// vf4_save.c has the same
+{
+	char magic[8];			// "VF4NVRM1"
+	volatile uint32_t seq;		// odd while the game writes the block
+	volatile uint32_t saved;	// the seq that is in the .nvm
+	uint32_t size;
+	int32_t pid;			// this program's: the game takes no file of one that has ended
+	uint32_t spare[10];
+	uint8_t block[SIZE];
+};
+
+static struct shared *now;
+
+static struct shared *map(const char *name, int flags)
+{
+	int fd = open(name, flags | O_RDWR | O_CLOEXEC, 0644);
+	if (fd < 0) return NULL;
+	struct stat st;
+	void *p = MAP_FAILED;
+	if ((!(flags & O_CREAT) || !ftruncate(fd, sizeof(struct shared))) && !fstat(fd, &st) && st.st_size == (off_t)sizeof(struct shared))
+		p = mmap(NULL, sizeof(struct shared), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	close(fd);
+	return (p == MAP_FAILED) ? NULL : (struct shared *)p;
+}
+
+// the block as the game left it, with its seq; 0 while it is being written
+static int copy(struct shared *s, uint8_t *buf, uint32_t *seq)
+{
+	*seq = s->seq;
+	__sync_synchronize();
+	if (*seq & 1) return 0;
+	memcpy(buf, s->block, SIZE);
+	__sync_synchronize();
+	return s->seq == *seq;
+}
+
+int vf4_nvram_size()
+{
+	return strcasecmp(user_io_get_core_name(), ALONE) ? 0 : SIZE;
+}
+
+// at the start: buf is the .nvm, or zeros. 1: the game had changes that were not saved when the core before was left;
+// buf has them now, to be saved
+int vf4_nvram_put(uint8_t *buf)
+{
+	int newer = 0;
+	uint32_t seq;
+	struct shared *old = map(NAME, 0);
+	if (old)
+	{
+		if (!memcmp(old->magic, "VF4NVRM1", 8) && old->size == SIZE && old->saved != old->seq) newer = copy(old, buf, &seq);
+		munmap(old, sizeof(*old));
+	}
+
+	unlink(NAME ".new");
+	now = map(NAME ".new", O_CREAT | O_EXCL);
+	if (!now) return newer;
+	memcpy(now->block, buf, SIZE);
+	now->size = SIZE;
+	now->pid = getpid();
+	memcpy(now->magic, "VF4NVRM1", 8);
+	rename(NAME ".new", NAME);
+	return newer;
+}
+
+int vf4_nvram_changed()
+{
+	return now && now->saved != now->seq && !(now->seq & 1);
+}
+
+static uint32_t taken;
+int vf4_nvram_get(uint8_t *buf)
+{
+	return now && copy(now, buf, &taken);
+}
+
+void vf4_nvram_saved()
+{
+	if (now) now->saved = taken;
+}

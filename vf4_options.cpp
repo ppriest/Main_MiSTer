@@ -17,6 +17,8 @@
 
 #include "user_io.h"
 #include "vf4_options.h"
+#include "vf4_nvram.h"
+#include "support/arcade/mra_loader.h"
 
 #define ALONE "vf4ft"
 static const char *file_name()
@@ -119,7 +121,7 @@ static void save()
 	if (in) fclose(in);
 }
 
-// twice a second: a value changed on the OSD
+// twice a second: a value changed on the OSD, or what the game keeps (vf4_nvram.cpp)
 void vf4_options_poll()
 {
 	static struct timespec last;
@@ -137,4 +139,5 @@ void vf4_options_poll()
 		if (v != now[i]) now[i] = v, changed = 1;
 	}
 	if (changed) save();
+	if (vf4_nvram_changed()) arcade_nvm_save();
 }
