@@ -42,6 +42,7 @@
 #include "frame_timer.h"
 #include "scaler.h"
 #include "support.h"
+#include "vf4_options.h"
 
 sd_service_t sd_service = nullptr;
 void (*core_poll)() = nullptr;
@@ -1383,6 +1384,7 @@ void user_io_init(const char *path, const char *xml)
 	ide_reset(hotswap);
 
 	parse_config();
+	vf4_options_load();
 	if (!xml && defmra[0] && FileExists(defmra))
 	{
 		// attn: FC option won't use name from defmra!
@@ -2947,6 +2949,7 @@ void user_io_read_confstr()
 
 	cfgstr[j++] = 0;
 	DisableIO();
+	vf4_options_confstr(cfgstr, sizeof(cfgstr));
 }
 
 
@@ -3162,6 +3165,7 @@ void user_io_reset_res_timer()
 
 void user_io_poll()
 {
+	vf4_options_poll();
 	mt32pi_usb_poll_synth();
 	#ifdef PROFILING
 		PROFILE_FUNCTION();
