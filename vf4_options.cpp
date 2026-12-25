@@ -114,7 +114,7 @@ static int written(const uint8_t *g)
 	return g[0] == 0x10 && used;
 }
 
-// by the character and the VF.NET ID, or the card's place before it is registered. With "Card:" 28 characters at most
+// by the character and the VF.NET ID, or the card's place before it is registered. With "Card:" and " (P2)" 28 characters at most
 static const char *name_of(const uint8_t *b, int c)
 {
 	static const char *const who[16] = { "AKIRA", "SARAH", "LAU", "SHUN", "JEFFRY", "PAI", "JACKY", "KAGE", "LION", "WOLF",
@@ -132,7 +132,7 @@ static const char *name_of(const uint8_t *b, int c)
 static int card_page(char *to, int max, char page, int pl, const uint8_t *b)
 {
 	static int last[2], fresh[2];
-	int in = drawn.in[pl], state = drawn.state[pl], want = chosen(pl), at = 0, n = 0, found = 0;
+	int in = drawn.in[pl], state = drawn.state[pl], want = chosen(pl), at = 0, n = 0, found = 0, free = -1;
 	if (in < 1 || in > VF4_CARDS) in = 0;
 	int kept = in && written(card_of(b, in));
 	if (in && (in != last[pl] || (kept && fresh[pl]))) want = last[pl] = in;	// the line starts at the card that is in
@@ -152,17 +152,20 @@ static int card_page(char *to, int max, char page, int pl, const uint8_t *b)
 	for (int c = 1; c <= VF4_CARDS; c++)
 	{
 		if (!written(card_of(b, c))) continue;
-		if (c == drawn.in[!pl]) continue;	// the other player has it
+		int theirs = c == drawn.in[!pl];	// the other player has it: loading it here takes it from them
 		if (c == want) at = n, found = 1;
+		if (!theirs && free < 0) free = n;
 		list[pl][n++] = c;
-		k += snprintf(to + k, max - k, ",%s", name_of(b, c));
+		k += snprintf(to + k, max - k, ",%s%s", name_of(b, c), !theirs ? "" : pl ? " (P1)" : " (P2)");
 	}
 	if (n < VF4_CARDS)
 	{
-		if (want == VF4_NEW_CARD || (want == in && !found)) at = n;	// a new one is not listed until it is written
+		if (want == VF4_NEW_CARD || (want == in && !found)) at = n, found = 1;	// a new one is not listed until it is written
+		if (free < 0) free = n;
 		list[pl][n++] = VF4_NEW_CARD;
 		k += snprintf(to + k, max - k, ",New card");
 	}
+	if (!found && free >= 0) at = free;		// not the other player's, unless it is chosen
 	listed[pl] = n;
 	if (list[pl][at] != VF4_NEW_CARD) sure[pl] = drawn.ask[pl] = 0;
 	if ((int)user_io_status_get(READER[pl].card) != at) user_io_status_set(READER[pl].card, at);
