@@ -42,6 +42,7 @@
 #include "frame_timer.h"
 #include "scaler.h"
 #include "support.h"
+#include "lumines_options.h"
 
 sd_service_t sd_service = nullptr;
 void (*core_poll)() = nullptr;
@@ -2947,6 +2948,7 @@ void user_io_read_confstr()
 
 	cfgstr[j++] = 0;
 	DisableIO();
+	lumines_options_confstr(cfgstr, sizeof(cfgstr));
 }
 
 
