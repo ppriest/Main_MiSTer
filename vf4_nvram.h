@@ -2,6 +2,7 @@
 #include <stdint.h>
 int vf4_nvram_size();			// 0: another core
 int vf4_nvram_put(uint8_t *buf);
+void vf4_nvram_collection();	// under Pinedra Collection, when the core is loaded: the game saves by itself, the file is for the OSD
 int vf4_nvram_changed();
 int vf4_nvram_get(uint8_t *buf);
 void vf4_nvram_saved();

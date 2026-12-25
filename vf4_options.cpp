@@ -7,7 +7,7 @@
 // "full_detail" too; installed by itself (the core's name is then ALONE) it is in the game's folder. The lines of
 // others stay as they are. A game that runs has read them at its start.
 //
-// Installed by itself the game has two more pages, one for each player: the card reader, with the cards listed from its
+// The game has two more pages, one for each player: the card reader, with the cards listed from its
 // NVRAM (vf4_nvram.cpp), which also takes what is chosen to the game, and the login for the site of its VF.NET server,
 // which the game asks the server for when the page is opened. The menu reads the configuration string each time it
 // draws a page, and draws it again when vf4_options_changed().
@@ -81,7 +81,7 @@ static int login_lines(char *to, int max, char page, int pl, const struct vf4_si
 	static const char *const say[] = { "", "asking...", "", "", "no card", "no server", "needs https", "no answer", "not trusted", "no clock time",
 		"after 1st match", "card is blocked", "try again later" };
 	const char *url = vf4_site_url();
-	if (!*url) return snprintf(to, max, "P%c-,  No server in server.txt;P%c-;P%c-;", page, page, page);
+	if (!*url) return snprintf(to, max, "P%c-,  %s;P%c-;P%c-;", page, vf4_nvram_size() ? "No server in server.txt" : "VF.NET is off", page, page);
 	if (strlen(url) > 25 && strstr(url, "://")) url = strstr(url, "://") + 3;
 
 	char id[16];
@@ -166,7 +166,7 @@ static int card_page(char *to, int max, char page, int pl, const uint8_t *b)
 	int kept = in && written(card_of(b, in));
 	if (in && (in != last[pl] || (kept && fresh[pl]))) want = last[pl] = in;	// the line starts at the card that is in
 	if (in) fresh[pl] = !kept;
-	if (!begun[pl]++ && !in && b[8 + pl] && b[8 + pl] != drawn.in[!pl]) want = b[8 + pl];	// at the card played with last time
+	if (b[0] == 'V' && !begun[pl]++ && !in && b[8 + pl] && b[8 + pl] != drawn.in[!pl]) want = b[8 + pl];	// at the card played with last time
 
 	int k = snprintf(to, max, "P%c,Player %d Card;", page, pl + 1);
 	if (state == VF4_COMES) k += snprintf(to + k, max - k, "P%c-,  Loading...;P%c-;", page, page);
@@ -282,6 +282,7 @@ static int find(const char *line)
 void vf4_options_load()
 {
 	if (!ready) return;
+	vf4_nvram_collection();
 	memset(now, 0, sizeof(now));
 
 	char line[256];

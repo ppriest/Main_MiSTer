@@ -18,6 +18,7 @@
 #include "vf4_nvram.h"
 
 #define ALONE "vf4ft"
+#define COLLECTION "p_Virtua Fighter 4 FT"
 #define NAME  "/tmp/vf4_nvram"
 #define SIZE  0x9000
 
@@ -32,7 +33,8 @@ struct shared				// vf4_save.c has the same
 	volatile uint32_t done[2];	// the ask the game has acted on
 	volatile uint32_t in[2];	// the card in each reader, 1 up; 0 none
 	volatile uint32_t state[2];	// of each reader: VF4_STAYS, VF4_COMES
-	uint32_t spare[2];
+	uint32_t own;			// 1: the game keeps the block in a file of its own, and nothing is saved here
+	uint32_t spare;
 	uint8_t block[SIZE];
 	struct vf4_site site[2];	// each player's login for VF.NET's site, while the game has it shown
 	char url[64];			// of the site
@@ -93,9 +95,23 @@ int vf4_nvram_put(uint8_t *buf)
 	return newer;
 }
 
+// Collection loads the core without an .mra, so there is no .nvm: the game has nvram.bin in its data folder
+void vf4_nvram_collection()
+{
+	if (strcasecmp(user_io_get_core_name(), COLLECTION)) return;
+	unlink(NAME ".new");
+	now = map(NAME ".new", O_CREAT | O_EXCL);
+	if (!now) return;
+	now->size = SIZE;
+	now->own = 1;
+	now->pid = getpid();
+	memcpy(now->magic, "VF4NVRM1", 8);
+	rename(NAME ".new", NAME);
+}
+
 int vf4_nvram_changed()
 {
-	return now && now->saved != now->seq && !(now->seq & 1);
+	return now && !now->own && now->saved != now->seq && !(now->seq & 1);
 }
 
 static uint32_t taken;
@@ -111,7 +127,7 @@ void vf4_nvram_saved()
 
 int vf4_nvram_running()
 {
-	return vf4_nvram_size() && now;
+	return now && (vf4_nvram_size() || (now->own && !strcasecmp(user_io_get_core_name(), COLLECTION)));
 }
 
 int vf4_card_in(int player)
