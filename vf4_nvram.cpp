@@ -5,6 +5,7 @@
 // The game's side is src/port/pinedra/vf4_save.c of https://gitlab.com/DecompRecomp/vf4ft-recomp.
 
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -33,17 +34,19 @@ struct shared				// vf4_save.c has the same
 	volatile uint32_t state[2];	// of each reader: VF4_STAYS, VF4_COMES
 	uint32_t spare[2];
 	uint8_t block[SIZE];
+	struct vf4_site site[2];	// each player's login for VF.NET's site, while the game has it shown
 };
 
 static struct shared *now;
 
 static struct shared *map(const char *name, int flags)
 {
-	int fd = open(name, flags | O_RDWR | O_CLOEXEC, 0644);
+	int fd = open(name, flags | O_RDWR | O_CLOEXEC, 0600);
 	if (fd < 0) return NULL;
 	struct stat st;
 	void *p = MAP_FAILED;
-	if ((!(flags & O_CREAT) || !ftruncate(fd, sizeof(struct shared))) && !fstat(fd, &st) && st.st_size == (off_t)sizeof(struct shared))
+	// one left by a main from before the site's has no more than the block
+	if ((!(flags & O_CREAT) || !ftruncate(fd, sizeof(struct shared))) && !fstat(fd, &st) && st.st_size >= (off_t)offsetof(struct shared, site))
 		p = mmap(NULL, sizeof(struct shared), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	close(fd);
 	return (p == MAP_FAILED) ? NULL : (struct shared *)p;
@@ -118,6 +121,14 @@ int vf4_card_in(int player)
 int vf4_card_state(int player)
 {
 	return now->state[player];
+}
+
+struct vf4_site vf4_site_of(int player)
+{
+	struct vf4_site s;
+	memcpy(&s, &now->site[player], sizeof(s));
+	s.password[sizeof(s.password) - 1] = 0;
+	return s;
 }
 
 uint32_t vf4_nvram_seq()

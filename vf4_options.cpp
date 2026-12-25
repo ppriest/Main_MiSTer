@@ -7,8 +7,9 @@
 // "full_detail" too; installed by itself (the core's name is then ALONE) it is in the game's folder. The lines of
 // others stay as they are. A game that runs has read them at its start.
 //
-// Installed by itself the game has a second page, the two card readers: the cards are listed from its NVRAM
-// (vf4_nvram.cpp), which also takes what is chosen to the game. The menu reads the configuration string each time it
+// Installed by itself the game has two more pages. The two card readers: the cards are listed from its NVRAM
+// (vf4_nvram.cpp), which also takes what is chosen to the game. And the login for the site of its VF.NET server, which
+// the game has and shows for a minute. The menu reads the configuration string each time it
 // draws a page, and draws it again when vf4_options_changed().
 
 #include <stdio.h>
@@ -42,10 +43,10 @@ static const struct { const char *bits, *key, *line; int n; const char *value[2]
 
 static int now[N], ready;
 
-static const struct { const char *card, *load, *eject; } READER[2] =
+static const struct { const char *card, *load, *eject, *login, *password; } READER[2] =
 {
-	{ "[104:100]", "[110]", "[111]" },
-	{ "[109:105]", "[112]", "[113]" },
+	{ "[104:100]", "[110]", "[111]", "[114]", "[115]" },
+	{ "[109:105]", "[112]", "[113]", "[116]", "[117]" },
 };
 static int list[2][VF4_CARDS + 1], listed[2];	// what each line's values stand for: cards, and VF4_NEW_CARD last
 
@@ -55,24 +56,41 @@ static int chosen(int player)
 	return listed[player] ? list[player][(v < listed[player]) ? v : 0] : 0;
 }
 
-// a new card is made when Load Card is chosen a second time, within this many seconds
+// a new card, and a new password, is made when its line is chosen a second time, within this many seconds
 #define SURE 6
-static time_t sure[2];
-static int asking(int player)
+static time_t sure[2], sure_password[2];
+static int asking(const time_t *until)
 {
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
-	return sure[player] && t.tv_sec < sure[player];
+	return *until && t.tv_sec < *until;
 }
 
-struct shown { uint32_t seq; int in[2], state[2], ask[2]; };
+static time_t soon()
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec + SURE;
+}
+
+// what the page says of a player's login for VF.NET's site
+static void login_line(char *to, int max, const struct vf4_site *s)
+{
+	static const char *const say[] = { "", "asking the server...", "", "chosen on the site", "no card inserted", "no server in server.txt",
+		"server.txt has http://", "server does not answer", "server not trusted", "MiSTer has no clock time", "play a match first", "card is blocked", "try again later" };
+	if (s->state == VF4_SITE_SHOWN) snprintf(to, max, "ID %u  %s", s->id, s->password);
+	else if (s->state && s->state < sizeof(say) / sizeof(say[0])) snprintf(to, max, "%s", say[s->state]);
+	else *to = 0;
+}
+
+struct shown { uint32_t seq; int in[2], state[2], ask[2], ask_password[2]; struct vf4_site site[2]; };
 static struct shown drawn;
 
 static struct shown readers()
 {
 	struct shown s = {};
 	s.seq = vf4_nvram_seq();
-	for (int pl = 0; pl < 2; pl++) s.in[pl] = vf4_card_in(pl), s.state[pl] = vf4_card_state(pl), s.ask[pl] = asking(pl);
+	for (int pl = 0; pl < 2; pl++) s.in[pl] = vf4_card_in(pl), s.state[pl] = vf4_card_state(pl), s.ask[pl] = asking(&sure[pl]), s.ask_password[pl] = asking(&sure_password[pl]), s.site[pl] = vf4_site_of(pl);
 	return s;
 }
 
@@ -140,22 +158,39 @@ static int cards_page(char *to, int max, char page)
 	return k;
 }
 
+// a page of its own: with it the cards' would be longer than the OSD
+static int site_page(char *to, int max, char page)
+{
+	if (!vf4_nvram_running()) return 0;
+	int k = snprintf(to, max, "P%c,VF.NET Site;", page);
+	for (int pl = 0; pl < 2; pl++)
+	{
+		char line[40];
+		login_line(line, sizeof(line), &drawn.site[pl]);
+		k += snprintf(to + k, max - k, "P%c-,Player %d;P%cT%s,Show Site Login;P%cT%s,%s;P%c-%s%s;", page, pl + 1, page, READER[pl].login,
+			page, READER[pl].password, drawn.ask_password[pl] ? "Change it? Again: yes" : "New Site Password", page, *line ? "," : "", line);
+		if (!pl) k += snprintf(to + k, max - k, "P%c-;", page);
+	}
+	return k;
+}
+
 void vf4_options_trigger(const char *opt)
 {
 	if (!ready || !vf4_nvram_running()) return;
 	for (int pl = 0; pl < 2; pl++)
 	{
-		int k = strlen(READER[pl].load), yes = asking(pl);
-		sure[pl] = 0;
+		int k = strlen(READER[pl].load), yes = asking(&sure[pl]), yes_password = asking(&sure_password[pl]);
+		sure[pl] = sure_password[pl] = 0;
+		if (!strncmp(opt, READER[pl].login, k)) vf4_card_ask(pl, VF4_ASK_LOGIN);
+		if (!strncmp(opt, READER[pl].password, k))
+		{
+			if (yes_password) vf4_card_ask(pl, VF4_ASK_PASSWORD);
+			else sure_password[pl] = soon();
+		}
 		if (!strncmp(opt, READER[pl].eject, k)) vf4_card_ask(pl, VF4_EJECT);
 		if (strncmp(opt, READER[pl].load, k) || !listed[pl]) continue;
 		if (chosen(pl) != VF4_NEW_CARD || yes) vf4_card_ask(pl, chosen(pl));
-		else
-		{
-			struct timespec t;
-			clock_gettime(CLOCK_MONOTONIC, &t);
-			sure[pl] = t.tv_sec + SURE;
-		}
+		else sure[pl] = soon();
 	}
 }
 
@@ -180,6 +215,7 @@ void vf4_options_confstr(char *confstr, int max)
 	for (int i = 0; i < N; i++) k += snprintf(add + k, sizeof(add) - k, "P%c%s", page, OPT[i].line);
 
 	if (page < '9') k += cards_page(add + k, sizeof(add) - k, page + 1);
+	if (page < '8') k += site_page(add + k, sizeof(add) - k, page + 2);
 
 	if ((int)strlen(confstr) + k + 1 > max) return;
 	memmove(at + k, at, strlen(at) + 1);
