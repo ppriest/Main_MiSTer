@@ -10,4 +10,7 @@ void vf4_nvram_saved();
 enum { VF4_EJECT = 0, VF4_CARDS = 30, VF4_NEW_CARD = 31 };	// what is asked for; 1 to VF4_CARDS: that card
 int vf4_nvram_running();
 int vf4_card_in(int player);		// 1 up; 0 none
+enum { VF4_STAYS = 1, VF4_COMES = 2 };
+int vf4_card_state(int player);		// the card in is in play; one is about to go in
+uint32_t vf4_nvram_seq();		// another when the block is
 void vf4_card_ask(int player, int what);

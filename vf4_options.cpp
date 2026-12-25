@@ -9,7 +9,7 @@
 //
 // Installed by itself the game has a second page, the two card readers: the cards are listed from its NVRAM
 // (vf4_nvram.cpp), which also takes what is chosen to the game. The menu reads the configuration string each time it
-// draws a page, so the list is as the cards are then.
+// draws a page, and draws it again when vf4_options_changed().
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +55,34 @@ static int chosen(int player)
 	return listed[player] ? list[player][(v < listed[player]) ? v : 0] : 0;
 }
 
+// a new card is made when Load Card is chosen a second time, within this many seconds
+#define SURE 6
+static time_t sure[2];
+static int asking(int player)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return sure[player] && t.tv_sec < sure[player];
+}
+
+struct shown { uint32_t seq; int in[2], state[2], ask[2]; };
+static struct shown drawn;
+
+static struct shown readers()
+{
+	struct shown s = {};
+	s.seq = vf4_nvram_seq();
+	for (int pl = 0; pl < 2; pl++) s.in[pl] = vf4_card_in(pl), s.state[pl] = vf4_card_state(pl), s.ask[pl] = asking(pl);
+	return s;
+}
+
+int vf4_options_changed()
+{
+	if (!ready || !vf4_nvram_running()) return 0;
+	struct shown s = readers();
+	return !(s.seq & 1) && memcmp(&s, &drawn, sizeof(s));
+}
+
 // the block's layout: vf4_save.h, and the game's card_pack for a card's own bytes
 static int cards_page(char *to, int max, char page)
 {
@@ -63,6 +91,7 @@ static int cards_page(char *to, int max, char page)
 	static uint8_t b[0x9000];
 	static int last[2];
 	if (!vf4_nvram_running()) return 0;
+	drawn = readers();
 	for (int i = 0; !vf4_nvram_get(b); i++)
 	{
 		if (i == 20) return 0;
@@ -72,11 +101,16 @@ static int cards_page(char *to, int max, char page)
 	int k = snprintf(to, max, "P%c,Cards;", page);
 	for (int pl = 0; pl < 2; pl++)
 	{
-		int in = vf4_card_in(pl), want = chosen(pl), at = 0, n = 0;
+		int in = drawn.in[pl], state = drawn.state[pl], want = chosen(pl), at = 0, n = 0, found = 0;
 		if (b[8 + pl] != last[pl]) want = last[pl] = b[8 + pl];		// the card this player had last
 
-		if (in) k += snprintf(to + k, max - k, "P%c-,Player %d: card %d is in;", page, pl + 1, in);
-		else k += snprintf(to + k, max - k, "P%c-,Player %d: no card in;", page, pl + 1);
+		const uint8_t *id = b + 0x8100 + (in - 1) * 0x80 + 20 + 19;
+		if (state == VF4_COMES) k += snprintf(to + k, max - k, "P%c-,Player %d: loading...;", page, pl + 1);
+		else if (in < 1 || in > VF4_CARDS) in = 0, k += snprintf(to + k, max - k, "P%c-,Player %d: no card inserted;", page, pl + 1);
+		else k += snprintf(to + k, max - k, "P%c-,Player %d: card %d is %s;", page, pl + 1, in, (state == VF4_STAYS) ? "in play" : "loaded");
+		// the line is there without an ID too: the ones below stay where they are
+		if (state != VF4_COMES && in && (id[0] | id[1] | id[2])) k += snprintf(to + k, max - k, "P%c-,VF.NET ID %d;", page, id[0] | (id[1] << 8) | (id[2] << 16));
+		else k += snprintf(to + k, max - k, "P%c-;", page);
 		k += snprintf(to + k, max - k, "P%cO%s,Card", page, READER[pl].card);
 		for (int c = 1; c <= VF4_CARDS; c++)
 		{
@@ -84,21 +118,23 @@ static int cards_page(char *to, int max, char page)
 			int used = 0;
 			for (int i = 20; i < 0x7f; i++) used |= g[i];
 			if (g[0] != 0x10 || !used) continue;
+			if (c == drawn.in[!pl]) continue;	// the other player has it
 			g += 20;
-			if (c == want) at = n;
+			if (c == want) at = n, found = 1;
 			list[pl][n++] = c;
 			if (g[2] & 0x40) k += snprintf(to + k, max - k, ",%d %s used up", c, who[g[3] & 15]);
 			else k += snprintf(to + k, max - k, ",%d %s %dW %dL", c, who[g[3] & 15], g[5] | (g[6] << 8), g[7] | (g[8] << 8));
 		}
 		if (n < VF4_CARDS)
 		{
-			if (want == VF4_NEW_CARD) at = n;
+			if (want == VF4_NEW_CARD || (want == in && !found)) at = n;	// a new one is not listed until it is written
 			list[pl][n++] = VF4_NEW_CARD;
 			k += snprintf(to + k, max - k, ",New card");
 		}
 		listed[pl] = n;
+		if (list[pl][at] != VF4_NEW_CARD) sure[pl] = drawn.ask[pl] = 0;
 		if ((int)user_io_status_get(READER[pl].card) != at) user_io_status_set(READER[pl].card, at);
-		k += snprintf(to + k, max - k, ";P%cR%s,Load Card;P%cR%s,Eject Card;", page, READER[pl].load, page, READER[pl].eject);
+		k += snprintf(to + k, max - k, ";P%cT%s,%s;P%cT%s,Eject Card;", page, READER[pl].load, drawn.ask[pl] ? "Make a new card? Again: yes" : "Load Card", page, READER[pl].eject);
 		if (!pl) k += snprintf(to + k, max - k, "P%c-;", page);
 	}
 	return k;
@@ -109,9 +145,17 @@ void vf4_options_trigger(const char *opt)
 	if (!ready || !vf4_nvram_running()) return;
 	for (int pl = 0; pl < 2; pl++)
 	{
-		int k = strlen(READER[pl].load);
-		if (!strncmp(opt, READER[pl].load, k) && listed[pl]) vf4_card_ask(pl, chosen(pl));
+		int k = strlen(READER[pl].load), yes = asking(pl);
+		sure[pl] = 0;
 		if (!strncmp(opt, READER[pl].eject, k)) vf4_card_ask(pl, VF4_EJECT);
+		if (strncmp(opt, READER[pl].load, k) || !listed[pl]) continue;
+		if (chosen(pl) != VF4_NEW_CARD || yes) vf4_card_ask(pl, chosen(pl));
+		else
+		{
+			struct timespec t;
+			clock_gettime(CLOCK_MONOTONIC, &t);
+			sure[pl] = t.tv_sec + SURE;
+		}
 	}
 }
 

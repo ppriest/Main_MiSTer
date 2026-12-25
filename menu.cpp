@@ -2931,7 +2931,7 @@ void HandleUI(void)
 			menustate = MENU_MISC1;
 			menusub = 3;
 		}
-		else if(spi_uio_cmd16(UIO_GET_OSDMASK, 0) != hdmask)
+		else if(spi_uio_cmd16(UIO_GET_OSDMASK, 0) != hdmask || vf4_options_changed())
 		{
 			menustate = MENU_GENERIC_MAIN1;
 		}
