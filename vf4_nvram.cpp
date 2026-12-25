@@ -27,7 +27,10 @@ struct shared				// vf4_save.c has the same
 	volatile uint32_t saved;	// the seq that is in the .nvm
 	uint32_t size;
 	int32_t pid;			// this program's: the game takes no file of one that has ended
-	uint32_t spare[10];
+	volatile uint32_t ask[2];	// each player's card, asked for on the OSD: a count << 8, and what (vf4_nvram.h)
+	volatile uint32_t done[2];	// the ask the game has acted on
+	volatile uint32_t in[2];	// the card in each reader, 1 up; 0 none
+	uint32_t spare[4];
 	uint8_t block[SIZE];
 };
 
@@ -99,4 +102,19 @@ int vf4_nvram_get(uint8_t *buf)
 void vf4_nvram_saved()
 {
 	if (now) now->saved = taken;
+}
+
+int vf4_nvram_running()
+{
+	return vf4_nvram_size() && now;
+}
+
+int vf4_card_in(int player)
+{
+	return now->in[player];
+}
+
+void vf4_card_ask(int player, int what)
+{
+	now->ask[player] = (((now->ask[player] >> 8) + 1) << 8) | what;
 }

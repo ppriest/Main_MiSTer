@@ -6,6 +6,10 @@
 // them there. Under Pinedra Collection it is the game's settings file, where Collection's own page of the game writes
 // "full_detail" too; installed by itself (the core's name is then ALONE) it is in the game's folder. The lines of
 // others stay as they are. A game that runs has read them at its start.
+//
+// Installed by itself the game has a second page, the two card readers: the cards are listed from its NVRAM
+// (vf4_nvram.cpp), which also takes what is chosen to the game. The menu reads the configuration string each time it
+// draws a page, so the list is as the cards are then.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,10 +42,84 @@ static const struct { const char *bits, *key, *line; int n; const char *value[2]
 
 static int now[N], ready;
 
+static const struct { const char *card, *load, *eject; } READER[2] =
+{
+	{ "[104:100]", "[110]", "[111]" },
+	{ "[109:105]", "[112]", "[113]" },
+};
+static int list[2][VF4_CARDS + 1], listed[2];	// what each line's values stand for: cards, and VF4_NEW_CARD last
+
+static int chosen(int player)
+{
+	int v = user_io_status_get(READER[player].card);
+	return listed[player] ? list[player][(v < listed[player]) ? v : 0] : 0;
+}
+
+// the block's layout: vf4_save.h, and the game's card_pack for a card's own bytes
+static int cards_page(char *to, int max, char page)
+{
+	static const char *const who[16] = { "AKIRA", "SARAH", "LAU", "SHUN", "JEFFRY", "PAI", "JACKY", "KAGE", "LION", "WOLF",
+		"AOI", "BRAD", "BLAZE", "DURAL", "GOH", "VANESSA" };
+	static uint8_t b[0x9000];
+	static int last[2];
+	if (!vf4_nvram_running()) return 0;
+	for (int i = 0; !vf4_nvram_get(b); i++)
+	{
+		if (i == 20) return 0;
+		usleep(100);
+	}
+
+	int k = snprintf(to, max, "P%c,Cards;", page);
+	for (int pl = 0; pl < 2; pl++)
+	{
+		int in = vf4_card_in(pl), want = chosen(pl), at = 0, n = 0;
+		if (b[8 + pl] != last[pl]) want = last[pl] = b[8 + pl];		// the card this player had last
+
+		if (in) k += snprintf(to + k, max - k, "P%c-,Player %d: card %d is in;", page, pl + 1, in);
+		else k += snprintf(to + k, max - k, "P%c-,Player %d: no card in;", page, pl + 1);
+		k += snprintf(to + k, max - k, "P%cO%s,Card", page, READER[pl].card);
+		for (int c = 1; c <= VF4_CARDS; c++)
+		{
+			const uint8_t *g = b + 0x8100 + (c - 1) * 0x80;
+			int used = 0;
+			for (int i = 20; i < 0x7f; i++) used |= g[i];
+			if (g[0] != 0x10 || !used) continue;
+			g += 20;
+			if (c == want) at = n;
+			list[pl][n++] = c;
+			if (g[2] & 0x40) k += snprintf(to + k, max - k, ",%d %s used up", c, who[g[3] & 15]);
+			else k += snprintf(to + k, max - k, ",%d %s %dW %dL", c, who[g[3] & 15], g[5] | (g[6] << 8), g[7] | (g[8] << 8));
+		}
+		if (n < VF4_CARDS)
+		{
+			if (want == VF4_NEW_CARD) at = n;
+			list[pl][n++] = VF4_NEW_CARD;
+			k += snprintf(to + k, max - k, ",New card");
+		}
+		listed[pl] = n;
+		if ((int)user_io_status_get(READER[pl].card) != at) user_io_status_set(READER[pl].card, at);
+		k += snprintf(to + k, max - k, ";P%cR%s,Load Card;P%cR%s,Eject Card;", page, READER[pl].load, page, READER[pl].eject);
+		if (!pl) k += snprintf(to + k, max - k, "P%c-;", page);
+	}
+	return k;
+}
+
+void vf4_options_trigger(const char *opt)
+{
+	if (!ready || !vf4_nvram_running()) return;
+	for (int pl = 0; pl < 2; pl++)
+	{
+		int k = strlen(READER[pl].load);
+		if (!strncmp(opt, READER[pl].load, k) && listed[pl]) vf4_card_ask(pl, chosen(pl));
+		if (!strncmp(opt, READER[pl].eject, k)) vf4_card_ask(pl, VF4_EJECT);
+	}
+}
+
 // the lines after the string's first two fields (the core's name and its UART field)
 void vf4_options_confstr(char *confstr, int max)
 {
-	char add[800], page = '1';
+	static char add[4000];
+	char page = '1';
 	char *at = strchr(confstr, ';');
 	if (at) at = strchr(at + 1, ';');
 	if (!at) return;
@@ -56,6 +134,8 @@ void vf4_options_confstr(char *confstr, int max)
 
 	int k = snprintf(add, sizeof(add), "P%c,Virtua Fighter 4 FT;P%c-,Used from the next start:;", page, page);
 	for (int i = 0; i < N; i++) k += snprintf(add + k, sizeof(add) - k, "P%c%s", page, OPT[i].line);
+
+	if (page < '9') k += cards_page(add + k, sizeof(add) - k, page + 1);
 
 	if ((int)strlen(confstr) + k + 1 > max) return;
 	memmove(at + k, at, strlen(at) + 1);
