@@ -7,9 +7,9 @@
 // "full_detail" too; installed by itself (the core's name is then ALONE) it is in the game's folder. The lines of
 // others stay as they are. A game that runs has read them at its start.
 //
-// Installed by itself the game has two more pages. The two card readers: the cards are listed from its NVRAM
-// (vf4_nvram.cpp), which also takes what is chosen to the game. And the login for the site of its VF.NET server, which
-// the game has and shows for a minute. The menu reads the configuration string each time it
+// Installed by itself the game has two more pages, one for each player: the card reader, with the cards listed from its
+// NVRAM (vf4_nvram.cpp), which also takes what is chosen to the game, and the login for the site of its VF.NET server,
+// which the game has and shows until the card goes. The menu reads the configuration string each time it
 // draws a page, and draws it again when vf4_options_changed().
 
 #include <stdio.h>
@@ -118,7 +118,7 @@ static int written(const uint8_t *g)
 static const char *name_of(const uint8_t *b, int c)
 {
 	static const char *const who[16] = { "AKIRA", "SARAH", "LAU", "SHUN", "JEFFRY", "PAI", "JACKY", "KAGE", "LION", "WOLF",
-		"AOI", "BRAD", "BLAZE", "DURAL", "GOH", "VANESSA" };
+		"AOI", "LEI-FEI", "VANESSA", "DURAL", "GOH", "BRAD" };
 	static char s[32];
 	const uint8_t *g = card_of(b, c) + 20;
 	int id = g[19] | (g[20] << 8) | (g[21] << 16);
@@ -126,11 +126,58 @@ static const char *name_of(const uint8_t *b, int c)
 	return s;
 }
 
-// the block's layout: vf4_save.h, and the game's card_pack for a card's own bytes
-static int cards_page(char *to, int max, char page)
+// The block's layout: vf4_save.h, and the game's card_pack for a card's own bytes.
+// A page for each player, alike: the card in the reader, the cards to choose from, and the login for the site. Lines that
+// say nothing are there too: the ones below stay where they are
+static int card_page(char *to, int max, char page, int pl, const uint8_t *b)
+{
+	static int last[2], fresh[2];
+	int in = drawn.in[pl], state = drawn.state[pl], want = chosen(pl), at = 0, n = 0, found = 0;
+	if (in < 1 || in > VF4_CARDS) in = 0;
+	int kept = in && written(card_of(b, in));
+	if (in && (in != last[pl] || (kept && fresh[pl]))) want = last[pl] = in;	// the line starts at the card that is in
+	if (in) fresh[pl] = !kept;
+
+	int k = snprintf(to, max, "P%c,Player %d Card;", page, pl + 1);
+	if (state == VF4_COMES) k += snprintf(to + k, max - k, "P%c-,Loading...;P%c-;", page, page);
+	else if (kept)
+	{
+		const uint8_t *g = card_of(b, in) + 20;
+		k += snprintf(to + k, max - k, "P%c-,%s;P%c-,%s %dW %dL;", page, name_of(b, in), page, (state == VF4_STAYS) ? "in play" : "loaded", g[5] | (g[6] << 8), g[7] | (g[8] << 8));
+	}
+	else if (in) k += snprintf(to + k, max - k, "P%c-,New card;P%c-,saved at character select;", page, page);
+	else k += snprintf(to + k, max - k, "P%c-,No card inserted;P%c-;", page, page);
+
+	k += snprintf(to + k, max - k, "P%c-;P%cO%s,Card", page, page, READER[pl].card);
+	for (int c = 1; c <= VF4_CARDS; c++)
+	{
+		if (!written(card_of(b, c))) continue;
+		if (c == drawn.in[!pl]) continue;	// the other player has it
+		if (c == want) at = n, found = 1;
+		list[pl][n++] = c;
+		k += snprintf(to + k, max - k, ",%s", name_of(b, c));
+	}
+	if (n < VF4_CARDS)
+	{
+		if (want == VF4_NEW_CARD || (want == in && !found)) at = n;	// a new one is not listed until it is written
+		list[pl][n++] = VF4_NEW_CARD;
+		k += snprintf(to + k, max - k, ",New card");
+	}
+	listed[pl] = n;
+	if (list[pl][at] != VF4_NEW_CARD) sure[pl] = drawn.ask[pl] = 0;
+	if ((int)user_io_status_get(READER[pl].card) != at) user_io_status_set(READER[pl].card, at);
+	k += snprintf(to + k, max - k, ";P%cT%s,%s;P%cT%s,Eject Card;", page, READER[pl].load, drawn.ask[pl] ? "Make a new card? Again: yes" : "Load Card", page, READER[pl].eject);
+
+	char line[2][32];
+	login_lines(line, &drawn.site[pl]);
+	k += snprintf(to + k, max - k, "P%c-;P%cT%s,Show Site Login;P%cT%s,%s;P%c-%s%s;P%c-%s%s;", page, page, READER[pl].login, page, READER[pl].password,
+		drawn.ask_password[pl] ? "Change it? Again: yes" : "New Initial Password", page, *line[0] ? "," : "", line[0], page, *line[1] ? "," : "", line[1]);
+	return k;
+}
+
+static int card_pages(char *to, int max, char page)
 {
 	static uint8_t b[0x9000];
-	static int last[2], fresh[2];
 	if (!vf4_nvram_running()) return 0;
 	drawn = readers();
 	for (int i = 0; !vf4_nvram_get(b); i++)
@@ -138,64 +185,8 @@ static int cards_page(char *to, int max, char page)
 		if (i == 20) return 0;
 		usleep(100);
 	}
-
-	int k = snprintf(to, max, "P%c,Cards;", page);
-	for (int pl = 0; pl < 2; pl++)
-	{
-		int in = drawn.in[pl], state = drawn.state[pl], want = chosen(pl), at = 0, n = 0, found = 0;
-		if (in < 1 || in > VF4_CARDS) in = 0;
-		int kept = in && written(card_of(b, in));
-		if (in && (in != last[pl] || (kept && fresh[pl]))) want = last[pl] = in;	// the line starts at the card that is in
-		if (in) fresh[pl] = !kept;
-
-		if (state == VF4_COMES) k += snprintf(to + k, max - k, "P%c-,Player %d: loading...;", page, pl + 1);
-		else k += snprintf(to + k, max - k, "P%c-,Player %d: %s;", page, pl + 1, kept ? name_of(b, in) : in ? "new card" : "no card inserted");
-		// the line is there without a card too: the ones below stay where they are
-		if (state != VF4_COMES && kept)
-		{
-			const uint8_t *g = card_of(b, in) + 20;
-			k += snprintf(to + k, max - k, "P%c-,%s %dW %dL;", page, (state == VF4_STAYS) ? "in play" : "loaded", g[5] | (g[6] << 8), g[7] | (g[8] << 8));
-		}
-		else if (state != VF4_COMES && in) k += snprintf(to + k, max - k, "P%c-,saved at character select;", page);
-		else k += snprintf(to + k, max - k, "P%c-;", page);
-		k += snprintf(to + k, max - k, "P%cO%s,Card", page, READER[pl].card);
-		for (int c = 1; c <= VF4_CARDS; c++)
-		{
-			if (!written(card_of(b, c))) continue;
-			if (c == drawn.in[!pl]) continue;	// the other player has it
-			if (c == want) at = n, found = 1;
-			list[pl][n++] = c;
-			k += snprintf(to + k, max - k, ",%s", name_of(b, c));
-		}
-		if (n < VF4_CARDS)
-		{
-			if (want == VF4_NEW_CARD || (want == in && !found)) at = n;	// a new one is not listed until it is written
-			list[pl][n++] = VF4_NEW_CARD;
-			k += snprintf(to + k, max - k, ",New card");
-		}
-		listed[pl] = n;
-		if (list[pl][at] != VF4_NEW_CARD) sure[pl] = drawn.ask[pl] = 0;
-		if ((int)user_io_status_get(READER[pl].card) != at) user_io_status_set(READER[pl].card, at);
-		k += snprintf(to + k, max - k, ";P%cT%s,%s;P%cT%s,Eject Card;", page, READER[pl].load, drawn.ask[pl] ? "Make a new card? Again: yes" : "Load Card", page, READER[pl].eject);
-		if (!pl) k += snprintf(to + k, max - k, "P%c-;", page);
-	}
-	return k;
-}
-
-// a page of its own: with it the cards' would be longer than the OSD
-static int site_page(char *to, int max, char page)
-{
-	if (!vf4_nvram_running()) return 0;
-	int k = snprintf(to, max, "P%c,VF.NET Site;", page);
-	for (int pl = 0; pl < 2; pl++)
-	{
-		char line[2][32];
-		login_lines(line, &drawn.site[pl]);
-		k += snprintf(to + k, max - k, "P%c-,Player %d;P%cT%s,Show Site Login;P%cT%s,%s;P%c-%s%s;P%c-%s%s;", page, pl + 1, page, READER[pl].login,
-			page, READER[pl].password, drawn.ask_password[pl] ? "Change it? Again: yes" : "New Initial Password", page, *line[0] ? "," : "", line[0], page, *line[1] ? "," : "", line[1]);
-		if (!pl) k += snprintf(to + k, max - k, "P%c-;", page);
-	}
-	return k;
+	int k = card_page(to, max, page, 0, b);
+	return k + card_page(to + k, max - k, page + 1, 1, b);
 }
 
 void vf4_options_trigger(const char *opt)
@@ -238,8 +229,7 @@ void vf4_options_confstr(char *confstr, int max)
 	int k = snprintf(add, sizeof(add), "P%c,Virtua Fighter 4 FT;P%c-,Used from the next start:;", page, page);
 	for (int i = 0; i < N; i++) k += snprintf(add + k, sizeof(add) - k, "P%c%s", page, OPT[i].line);
 
-	if (page < '9') k += cards_page(add + k, sizeof(add) - k, page + 1);
-	if (page < '8') k += site_page(add + k, sizeof(add) - k, page + 2);
+	if (page < '8') k += card_pages(add + k, sizeof(add) - k, page + 1);
 
 	if ((int)strlen(confstr) + k + 1 > max) return;
 	memmove(at + k, at, strlen(at) + 1);
