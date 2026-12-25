@@ -35,6 +35,7 @@ struct shared				// vf4_save.c has the same
 	uint32_t spare[2];
 	uint8_t block[SIZE];
 	struct vf4_site site[2];	// each player's login for VF.NET's site, while the game has it shown
+	char url[64];			// of the site
 };
 
 static struct shared *now;
@@ -129,6 +130,19 @@ struct vf4_site vf4_site_of(int player)
 	memcpy(&s, &now->site[player], sizeof(s));
 	s.password[sizeof(s.password) - 1] = 0;
 	return s;
+}
+
+const char *vf4_site_url()
+{
+	static char s[sizeof(now->url)];
+	memcpy(s, now->url, sizeof(s));
+	s[sizeof(s) - 1] = 0;
+	return strpbrk(s, ",;") ? "" : s;	// these end a field of the configuration string
+}
+
+int vf4_card_asked(int player)
+{
+	return now->ask[player] != now->done[player];
 }
 
 uint32_t vf4_nvram_seq()
