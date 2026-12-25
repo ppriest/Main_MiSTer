@@ -73,14 +73,18 @@ static time_t soon()
 	return t.tv_sec + SURE;
 }
 
-// what the page says of a player's login for VF.NET's site
-static void login_line(char *to, int max, const struct vf4_site *s)
+// what the page says of a player's login for VF.NET's site, in two lines
+static void login_lines(char to[2][32], const struct vf4_site *s)
 {
-	static const char *const say[] = { "", "asking the server...", "", "chosen on the site", "no card inserted", "no server in server.txt",
+	static const char *const say[] = { "", "asking the server...", "", "password is your own", "no card inserted", "no server in server.txt",
 		"server.txt has http://", "server does not answer", "server not trusted", "MiSTer has no clock time", "play a match first", "card is blocked", "try again later" };
-	if (s->state == VF4_SITE_SHOWN) snprintf(to, max, "ID %u  %s", s->id, s->password);
-	else if (s->state && s->state < sizeof(say) / sizeof(say[0])) snprintf(to, max, "%s", say[s->state]);
-	else *to = 0;
+	to[0][0] = to[1][0] = 0;
+	if (s->state == VF4_SITE_SHOWN)
+	{
+		snprintf(to[0], sizeof(to[0]), "ID %u", s->id);
+		snprintf(to[1], sizeof(to[1]), "Initial password %s", s->password);
+	}
+	else if (s->state && s->state < sizeof(say) / sizeof(say[0])) snprintf(to[0], sizeof(to[0]), "%s", say[s->state]);
 }
 
 struct shown { uint32_t seq; int in[2], state[2], ask[2], ask_password[2]; struct vf4_site site[2]; };
@@ -165,10 +169,10 @@ static int site_page(char *to, int max, char page)
 	int k = snprintf(to, max, "P%c,VF.NET Site;", page);
 	for (int pl = 0; pl < 2; pl++)
 	{
-		char line[40];
-		login_line(line, sizeof(line), &drawn.site[pl]);
-		k += snprintf(to + k, max - k, "P%c-,Player %d;P%cT%s,Show Site Login;P%cT%s,%s;P%c-%s%s;", page, pl + 1, page, READER[pl].login,
-			page, READER[pl].password, drawn.ask_password[pl] ? "Change it? Again: yes" : "New Site Password", page, *line ? "," : "", line);
+		char line[2][32];
+		login_lines(line, &drawn.site[pl]);
+		k += snprintf(to + k, max - k, "P%c-,Player %d;P%cT%s,Show Site Login;P%cT%s,%s;P%c-%s%s;P%c-%s%s;", page, pl + 1, page, READER[pl].login,
+			page, READER[pl].password, drawn.ask_password[pl] ? "Change it? Again: yes" : "New Initial Password", page, *line[0] ? "," : "", line[0], page, *line[1] ? "," : "", line[1]);
 		if (!pl) k += snprintf(to + k, max - k, "P%c-;", page);
 	}
 	return k;
