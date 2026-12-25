@@ -105,13 +105,32 @@ int vf4_options_changed()
 	return !(s.seq & 1) && memcmp(&s, &drawn, sizeof(s));
 }
 
-// the block's layout: vf4_save.h, and the game's card_pack for a card's own bytes
-static int cards_page(char *to, int max, char page)
+static const uint8_t *card_of(const uint8_t *b, int c) { return b + 0x8100 + (c - 1) * 0x80; }
+
+static int written(const uint8_t *g)
+{
+	int used = 0;
+	for (int i = 20; i < 0x7f; i++) used |= g[i];
+	return g[0] == 0x10 && used;
+}
+
+// by the character and the VF.NET ID, or the card's place before it is registered. With "Card:" 28 characters at most
+static const char *name_of(const uint8_t *b, int c)
 {
 	static const char *const who[16] = { "AKIRA", "SARAH", "LAU", "SHUN", "JEFFRY", "PAI", "JACKY", "KAGE", "LION", "WOLF",
 		"AOI", "BRAD", "BLAZE", "DURAL", "GOH", "VANESSA" };
+	static char s[32];
+	const uint8_t *g = card_of(b, c) + 20;
+	int id = g[19] | (g[20] << 8) | (g[21] << 16);
+	snprintf(s, sizeof(s), "%s %s%d%s", who[g[3] & 15], id ? "" : "card ", id ? id : c, (g[2] & 0x40) ? " full" : "");
+	return s;
+}
+
+// the block's layout: vf4_save.h, and the game's card_pack for a card's own bytes
+static int cards_page(char *to, int max, char page)
+{
 	static uint8_t b[0x9000];
-	static int last[2];
+	static int last[2], fresh[2];
 	if (!vf4_nvram_running()) return 0;
 	drawn = readers();
 	for (int i = 0; !vf4_nvram_get(b); i++)
@@ -124,28 +143,29 @@ static int cards_page(char *to, int max, char page)
 	for (int pl = 0; pl < 2; pl++)
 	{
 		int in = drawn.in[pl], state = drawn.state[pl], want = chosen(pl), at = 0, n = 0, found = 0;
-		if (b[8 + pl] != last[pl]) want = last[pl] = b[8 + pl];		// the card this player had last
+		if (in < 1 || in > VF4_CARDS) in = 0;
+		int kept = in && written(card_of(b, in));
+		if (in && (in != last[pl] || (kept && fresh[pl]))) want = last[pl] = in;	// the line starts at the card that is in
+		if (in) fresh[pl] = !kept;
 
-		const uint8_t *id = b + 0x8100 + (in - 1) * 0x80 + 20 + 19;
 		if (state == VF4_COMES) k += snprintf(to + k, max - k, "P%c-,Player %d: loading...;", page, pl + 1);
-		else if (in < 1 || in > VF4_CARDS) in = 0, k += snprintf(to + k, max - k, "P%c-,Player %d: no card inserted;", page, pl + 1);
-		else k += snprintf(to + k, max - k, "P%c-,Player %d: card %d is %s;", page, pl + 1, in, (state == VF4_STAYS) ? "in play" : "loaded");
-		// the line is there without an ID too: the ones below stay where they are
-		if (state != VF4_COMES && in && (id[0] | id[1] | id[2])) k += snprintf(to + k, max - k, "P%c-,VF.NET ID %d;", page, id[0] | (id[1] << 8) | (id[2] << 16));
+		else k += snprintf(to + k, max - k, "P%c-,Player %d: %s;", page, pl + 1, kept ? name_of(b, in) : in ? "new card" : "no card inserted");
+		// the line is there without a card too: the ones below stay where they are
+		if (state != VF4_COMES && kept)
+		{
+			const uint8_t *g = card_of(b, in) + 20;
+			k += snprintf(to + k, max - k, "P%c-,%s %dW %dL;", page, (state == VF4_STAYS) ? "in play" : "loaded", g[5] | (g[6] << 8), g[7] | (g[8] << 8));
+		}
+		else if (state != VF4_COMES && in) k += snprintf(to + k, max - k, "P%c-,saved at character select;", page);
 		else k += snprintf(to + k, max - k, "P%c-;", page);
 		k += snprintf(to + k, max - k, "P%cO%s,Card", page, READER[pl].card);
 		for (int c = 1; c <= VF4_CARDS; c++)
 		{
-			const uint8_t *g = b + 0x8100 + (c - 1) * 0x80;
-			int used = 0;
-			for (int i = 20; i < 0x7f; i++) used |= g[i];
-			if (g[0] != 0x10 || !used) continue;
+			if (!written(card_of(b, c))) continue;
 			if (c == drawn.in[!pl]) continue;	// the other player has it
-			g += 20;
 			if (c == want) at = n, found = 1;
 			list[pl][n++] = c;
-			if (g[2] & 0x40) k += snprintf(to + k, max - k, ",%d %s used up", c, who[g[3] & 15]);
-			else k += snprintf(to + k, max - k, ",%d %s %dW %dL", c, who[g[3] & 15], g[5] | (g[6] << 8), g[7] | (g[8] << 8));
+			k += snprintf(to + k, max - k, ",%s", name_of(b, c));
 		}
 		if (n < VF4_CARDS)
 		{
