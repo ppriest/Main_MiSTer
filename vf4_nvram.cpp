@@ -38,8 +38,9 @@ struct shared				// vf4_save.c has the same
 	volatile uint8_t online_done;
 	volatile uint8_t online;	// the game's: VF4_ONLINE_*
 	uint8_t block[SIZE];
-	struct vf4_site site[2];	// each player's login for VF.NET's site, while the game has it shown
+	struct vf4_site site[2];	// each player's code for VF.NET's site, while it is good
 	char url[64];			// of the site
+	struct vf4_site_qr qr[2];	// with each code
 };
 
 static struct shared *now;
@@ -146,8 +147,16 @@ struct vf4_site vf4_site_of(int player)
 {
 	struct vf4_site s;
 	memcpy(&s, &now->site[player], sizeof(s));
-	s.password[sizeof(s.password) - 1] = 0;
+	s.code[sizeof(s.code) - 1] = 0;
 	return s;
+}
+
+struct vf4_site_qr vf4_site_qr_of(int player)
+{
+	struct vf4_site_qr q;
+	memcpy(&q, &now->qr[player], sizeof(q));
+	if (q.side > 37) q.side = 0;
+	return q;
 }
 
 const char *vf4_site_url()

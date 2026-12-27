@@ -2201,6 +2201,7 @@ void HandleUI(void)
 		user_io_read_confstr();
 		uint32_t s_entry = 0;
 		int entry = 0;
+		menusub = vf4_options_line(page, menusub);
 		while(1)
 		{
 			if (!menusub) firstmenu = 0;
@@ -2524,6 +2525,7 @@ void HandleUI(void)
 			if (!adjvisible) break;
 			firstmenu += adjvisible;
 		}
+		vf4_options_draw(page);
 
 		if (!entry)
 		{
@@ -2603,6 +2605,7 @@ void HandleUI(void)
 		else if(back || (left && page) || (menusub == menusub_last && select))
 		{
 			if(!page) menustate = MENU_NONE1;
+			else if (vf4_options_back(page)) menustate = MENU_GENERIC_MAIN1;
 			else
 			{
 				firstmenu = 0;

@@ -10,9 +10,9 @@
 // While the game runs there is a line for the online lobby above the pages: Play Online, or out of the lobby or its match.
 //
 // The game has two more pages, one for each player: the card reader, with the cards listed from its
-// NVRAM (vf4_nvram.cpp), which also takes what is chosen to the game, and the login for the site of its VF.NET server,
-// which the game asks the server for when the page is opened. The menu reads the configuration string each time it
-// draws a page, and draws it again when vf4_options_changed().
+// NVRAM (vf4_nvram.cpp), which also takes what is chosen to the game, and a way to log in to the site of its VF.NET
+// server: the game asks the server for a code, which is shown over the page as a QR code and as text. The menu reads the
+// configuration string each time it draws a page, and draws it again when vf4_options_changed().
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +22,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "charrom.h"
+#include "osd.h"
 #include "user_io.h"
 #include "vf4_options.h"
 #include "vf4_nvram.h"
@@ -45,7 +47,7 @@ static const struct { const char *bits, *key, *line; int n; const char *value[2]
 
 static int now[N], ready;
 
-static const struct { const char *card, *load, *eject, *password; } READER[2] =
+static const struct { const char *card, *load, *eject, *login; } READER[2] =
 {
 	{ "[104:100]", "[110]", "[111]", "[115]" },
 	{ "[109:105]", "[112]", "[113]", "[117]" },
@@ -58,9 +60,9 @@ static int chosen(int player)
 	return listed[player] ? list[player][(v < listed[player]) ? v : 0] : 0;
 }
 
-// a new card, and a new password, is made when its line is chosen a second time, within this many seconds
+// a new card is made when its line is chosen a second time, within this many seconds
 #define SURE 6
-static time_t sure[2], sure_password[2];
+static time_t sure[2];
 static int asking(const time_t *until)
 {
 	struct timespec t;
@@ -75,28 +77,31 @@ static time_t soon()
 	return t.tv_sec + SURE;
 }
 
-// the site of the game's server and a player's login for it, in three lines. A line has 27 characters, and
-// what only tells something starts with two spaces, so that it does not look like one to choose. The third is an
-// action when the player has chosen a password on the site: nobody can show that one, but the game can make another
-static int login_lines(char *to, int max, char page, int pl, const struct vf4_site *s, int in, int sure)
+// the site of the game's server, the card's ID there, and the way in, in three lines. A line has 27 characters, and
+// what only tells something starts with two spaces, so that it does not look like one to choose.
+static int login_lines(char *to, int max, char page, int pl, int kept, int id)
 {
-	static const char *const say[] = { "", "asking...", "", "", "no card", "no server", "needs https", "no answer", "not trusted", "no clock time",
-		"after 1st match", "card is blocked", "try again later" };
 	const char *url = vf4_site_url();
 	if (!*url) return snprintf(to, max, "P%c-,  %s;P%c-;P%c-;", page, vf4_nvram_size() ? "No server in server.txt" : "VF.NET is off", page, page);
 	if (strlen(url) > 25 && strstr(url, "://")) url = strstr(url, "://") + 3;
+	int k = snprintf(to, max, "P%c-,  %.25s;", page, url);
+	if (!kept || !id) return k + snprintf(to + k, max - k, "P%c-,  Login:    %s;P%c-;", page, kept ? "after 1st match" : "no card", page);
+	return k + snprintf(to + k, max - k, "P%c-,  Login:    %d;P%cT%s,Log In to Website;", page, id, page, READER[pl].login);
+}
 
-	char id[16];
-	snprintf(id, sizeof(id), "%u", s->id);
-	int state = in ? (int)s->state : VF4_SITE_NO_CARD, known = state == VF4_SITE_SHOWN || state == VF4_SITE_OWN;
-	int k = snprintf(to, max, "P%c-,  %.25s;P%c-,  Login:    %s;", page, url, page, known ? id : (state < (int)(sizeof(say) / sizeof(say[0]))) ? say[state] : "");
-	if (state == VF4_SITE_OWN) return k + snprintf(to + k, max - k, "P%cT%s,%s;", page, READER[pl].password, sure ? "Reset it? Again: yes" : "Password Reset");
-	return k + snprintf(to + k, max - k, "P%c-,  Password: %s;", page, (state == VF4_SITE_SHOWN) ? s->password : "");
+// the page with the code, in place of a player's card page while it is open; vf4_options_draw() draws over it
+static int code[2];
+static int code_page(char *to, int max, char page, int pl, const struct vf4_site *s)
+{
+	static const char *const say[] = { "asking...", "asking...", "", "The server is too old", "No card", "No server", "The server needs https", "No answer from the server", "Certificate not trusted",
+		"The clock is not set", "After the first match", "The card is blocked", "Try again later" };
+	int state = vf4_card_asked(pl) ? VF4_SITE_ASKING : (int)s->state;
+	return snprintf(to, max, "P%c,Player %d Card;P%c-;P%c-,  %s;", page, pl + 1, page, page, (state < (int)(sizeof(say) / sizeof(say[0]))) ? say[state] : "");
 }
 
 #define ONLINE "[118]"
 
-struct shown { uint32_t seq; int online, in[2], state[2], ask[2], ask_password[2]; struct vf4_site site[2]; char url[64]; };
+struct shown { uint32_t seq; int online, in[2], state[2], ask[2], code[2], asked[2]; struct vf4_site site[2]; char url[64]; };
 static struct shown drawn;
 static char first_page;		// player 1's; the next is player 2's
 
@@ -105,36 +110,27 @@ static struct shown readers()
 	struct shown s = {};
 	s.seq = vf4_nvram_seq();
 	s.online = vf4_online();
-	for (int pl = 0; pl < 2; pl++) s.in[pl] = vf4_card_in(pl), s.state[pl] = vf4_card_state(pl), s.ask[pl] = asking(&sure[pl]), s.ask_password[pl] = asking(&sure_password[pl]), s.site[pl] = vf4_site_of(pl);
+	for (int pl = 0; pl < 2; pl++) s.in[pl] = vf4_card_in(pl), s.state[pl] = vf4_card_state(pl), s.ask[pl] = asking(&sure[pl]), s.code[pl] = code[pl], s.asked[pl] = vf4_card_asked(pl), s.site[pl] = vf4_site_of(pl);
 	snprintf(s.url, sizeof(s.url), "%s", vf4_site_url());
 	return s;
 }
 
-// asks for the login each time a player's page is opened, as the password can have been changed on the site since; and
-// when the game has nothing to show: another card is in, or its last answer was one that can change
-static void ask_login(int page)
+// the code's page goes when its page is left, and when the code's time is up
+static void close_codes(int page)
 {
-	static int open = -1, want;
-	static time_t seen, last;
+	static time_t seen;
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
-	int pl = first_page ? page - (first_page - '0') : -1;
-	if (pl != 0 && pl != 1) pl = -1;
-	if (pl != open || t.tv_sec - seen > 1) want = 1, last = 0;
-	open = pl;
+	for (int pl = 0; pl < 2; pl++)
+		if (t.tv_sec - seen > 2 || page != first_page - '0' + pl || (!vf4_card_asked(pl) && vf4_site_of(pl).state == VF4_SITE_NONE)) code[pl] = 0;
 	seen = t.tv_sec;
-	if (pl < 0 || !vf4_card_in(pl) || vf4_card_state(pl) == VF4_COMES || vf4_card_asked(pl)) return;
-	if ((!want && vf4_site_of(pl).state != VF4_SITE_NONE) || (last && t.tv_sec - last < 3)) return;
-	want = 0;
-	last = t.tv_sec;
-	vf4_card_ask(pl, VF4_ASK_LOGIN);
 }
 
 // called all the time while the menu shows a page of the core's
 int vf4_options_changed(int page)
 {
 	if (!ready || !vf4_nvram_running()) return 0;
-	ask_login(page);
+	close_codes(page);
 	struct shown s = readers();
 	return !(s.seq & 1) && memcmp(&s, &drawn, sizeof(s));
 }
@@ -166,6 +162,7 @@ static const char *name_of(const uint8_t *b, int c)
 static int card_page(char *to, int max, char page, int pl, const uint8_t *b)
 {
 	static int last[2], fresh[2], begun[2];
+	if (drawn.code[pl]) return code_page(to, max, page, pl, &drawn.site[pl]);
 	int in = drawn.in[pl], state = drawn.state[pl], want = chosen(pl), at = 0, n = 0, found = 0, free = -1;
 	if (in < 1 || in > VF4_CARDS) in = 0;
 	int kept = in && written(card_of(b, in));
@@ -207,7 +204,8 @@ static int card_page(char *to, int max, char page, int pl, const uint8_t *b)
 	k += snprintf(to + k, max - k, ";P%cT%s,%s;P%cT%s,Eject Card;", page, READER[pl].load, drawn.ask[pl] ? "Make a new card? Again: yes" : "Load Card", page, READER[pl].eject);
 
 	k += snprintf(to + k, max - k, "P%c-;", page);
-	k += login_lines(to + k, max - k, page, pl, &drawn.site[pl], in, drawn.ask_password[pl]);
+	const uint8_t *id = in ? card_of(b, in) + 39 : NULL;
+	k += login_lines(to + k, max - k, page, pl, kept, id ? id[0] | (id[1] << 8) | (id[2] << 16) : 0);
 	return k;
 }
 
@@ -240,18 +238,80 @@ void vf4_options_trigger(const char *opt)
 	if (!strncmp(opt, ONLINE, strlen(ONLINE))) vf4_online_choose();
 	for (int pl = 0; pl < 2; pl++)
 	{
-		int k = strlen(READER[pl].load), yes = asking(&sure[pl]), yes_password = asking(&sure_password[pl]);
-		sure[pl] = sure_password[pl] = 0;
-		if (!strncmp(opt, READER[pl].password, k))
-		{
-			if (yes_password) vf4_card_ask(pl, VF4_ASK_PASSWORD);
-			else sure_password[pl] = soon();
-		}
+		int k = strlen(READER[pl].load), yes = asking(&sure[pl]);
+		sure[pl] = 0;
+		if (!strncmp(opt, READER[pl].login, k)) vf4_card_ask(pl, VF4_ASK_CODE), code[pl] = 1;
 		if (!strncmp(opt, READER[pl].eject, k)) vf4_card_ask(pl, VF4_EJECT);
 		if (strncmp(opt, READER[pl].load, k) || !listed[pl]) continue;
 		if (chosen(pl) != VF4_NEW_CARD || yes) vf4_card_ask(pl, chosen(pl));
 		else sure[pl] = soon();
 	}
+}
+
+static int player_of(int page)
+{
+	int pl = (ready && first_page && vf4_nvram_running()) ? page - (first_page - '0') : -1;
+	return (pl == 0 || pl == 1) ? pl : -1;
+}
+
+// the code's page has only "back" to choose; back from it is to the line that opened it, the fourth
+int vf4_options_line(int page, int line)
+{
+	static int was;
+	int pl = player_of(page), open = pl >= 0 && code[pl];
+	if (open) line = 0;
+	else if (was && pl >= 0) line = 3;
+	was = open;
+	return line;
+}
+
+int vf4_options_back(int page)
+{
+	int pl = player_of(page);
+	if (pl < 0 || !code[pl]) return 0;
+	code[pl] = 0;
+	return 1;
+}
+
+#define AREA 234	// what OsdDrawBitmapRow() has: a byte is 8 dots down, the lowest bit on top
+#define DOT 3
+static void draw_text(uint8_t *cols, const char *s)
+{
+	int x = (AREA - 8 * (int)strlen(s)) / 2;
+	for (; *s; s++, x += 8) if (x >= 0 && x + 8 <= AREA) memcpy(cols + x, charfont[(uint8_t)*s], 8);
+}
+
+// the QR code, light with its margin on the OSD's dark, and under it the address and the code to type
+void vf4_options_draw(int page)
+{
+	static uint8_t dots[15][AREA];
+	int pl = player_of(page);
+	if (pl < 0 || !drawn.code[pl] || drawn.asked[pl] || drawn.site[pl].state != VF4_SITE_SHOWN) return;
+	struct vf4_site_qr q = vf4_site_qr_of(pl);
+	memset(dots, 0, sizeof(dots));
+
+	int margin = (q.side <= 25) ? 4 : (q.side <= 29) ? 2 : 1, size = q.side ? (q.side + 2 * margin) * DOT : 0, left = (AREA - size) / 2;
+	if (size > 13 * 8) margin = 1, size = (q.side + 2) * DOT, left = (AREA - size) / 2;
+	for (int y = 0; y < size && y < 15 * 8; y++) for (int x = 0; x < size; x++)
+	{
+		int r = y / DOT - margin, c = x / DOT - margin;
+		if (!(r >= 0 && c >= 0 && r < q.side && c < q.side && (q.row[r][c / 8] >> (c % 8) & 1))) dots[y / 8][left + x] |= 1 << (y % 8);
+	}
+
+	char text[80];
+	const char *url = strstr(drawn.url, "://");
+	int row = (size + 7) / 8;
+	if (row <= 13)
+	{
+		snprintf(text, sizeof(text), "%s/L", url ? url + 3 : drawn.url);
+		draw_text(dots[13], text);
+	}
+	if (row <= 14)
+	{
+		snprintf(text, sizeof(text), "Code: %.4s-%s", drawn.site[pl].code, drawn.site[pl].code + 4);
+		draw_text(dots[14], text);
+	}
+	for (int n = 0; n < 15 && n < OsdGetSize() - 1; n++) OsdDrawBitmapRow(n, dots[n], AREA);
 }
 
 // the lines after the string's first two fields (the core's name and its UART field)
