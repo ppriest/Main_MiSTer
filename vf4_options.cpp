@@ -37,7 +37,7 @@ static const char *file_name()
 static const struct { const char *bits, *key, *line; int n; const char *value[2]; } OPT[] =
 {
 	{ "[96]",     "full_detail", "O[96],Detail,Reduced,Full;", 2, { "0", "1" } },
-	{ "[97]",     "fight_60",    "O[97],Refresh rate,30fps,<60fps;", 2, { "0", "1" } },
+	{ "[97]",     "fight_30",    "O[97],Refresh rate,<60fps,30fps;", 2, { "0", "1" } },
 	{ "[98]",     "reverb_off",  "O[98],Reverb,On,Off;", 2, { "0", "1" } },
 	{ "[99]",     "freeplay",    "O[99],Free play,Off,On;", 2, { "0", "1" } },
 };
