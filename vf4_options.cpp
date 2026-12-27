@@ -7,6 +7,8 @@
 // "full_detail" too; installed by itself (the core's name is then ALONE) it is in the game's folder. The lines of
 // others stay as they are. A game that runs has read them at its start.
 //
+// While the game runs there is a line for the online lobby above the pages: Play Online, or out of the lobby or its match.
+//
 // The game has two more pages, one for each player: the card reader, with the cards listed from its
 // NVRAM (vf4_nvram.cpp), which also takes what is chosen to the game, and the login for the site of its VF.NET server,
 // which the game asks the server for when the page is opened. The menu reads the configuration string each time it
@@ -92,7 +94,9 @@ static int login_lines(char *to, int max, char page, int pl, const struct vf4_si
 	return k + snprintf(to + k, max - k, "P%c-,  Password: %s;", page, (state == VF4_SITE_SHOWN) ? s->password : "");
 }
 
-struct shown { uint32_t seq; int in[2], state[2], ask[2], ask_password[2]; struct vf4_site site[2]; char url[64]; };
+#define ONLINE "[118]"
+
+struct shown { uint32_t seq; int online, in[2], state[2], ask[2], ask_password[2]; struct vf4_site site[2]; char url[64]; };
 static struct shown drawn;
 static char first_page;		// player 1's; the next is player 2's
 
@@ -100,6 +104,7 @@ static struct shown readers()
 {
 	struct shown s = {};
 	s.seq = vf4_nvram_seq();
+	s.online = vf4_online();
 	for (int pl = 0; pl < 2; pl++) s.in[pl] = vf4_card_in(pl), s.state[pl] = vf4_card_state(pl), s.ask[pl] = asking(&sure[pl]), s.ask_password[pl] = asking(&sure_password[pl]), s.site[pl] = vf4_site_of(pl);
 	snprintf(s.url, sizeof(s.url), "%s", vf4_site_url());
 	return s;
@@ -206,6 +211,14 @@ static int card_page(char *to, int max, char page, int pl, const uint8_t *b)
 	return k;
 }
 
+// on the core's first page, and it closes the OSD: the lobby is on the game's own screen
+static int online_line(char *to, int max)
+{
+	static const char *const say[] = { "", "Play Online (Lobby)", "Leave the Lobby", "Leave the Match" };
+	int at = vf4_nvram_running() ? vf4_online() : VF4_ONLINE_NO;
+	return (at > VF4_ONLINE_NO && at <= VF4_ONLINE_MATCH) ? snprintf(to, max, "R" ONLINE ",%s;", say[at]) : 0;
+}
+
 static int card_pages(char *to, int max, char page)
 {
 	static uint8_t b[0x9000];
@@ -224,6 +237,7 @@ static int card_pages(char *to, int max, char page)
 void vf4_options_trigger(const char *opt)
 {
 	if (!ready || !vf4_nvram_running()) return;
+	if (!strncmp(opt, ONLINE, strlen(ONLINE))) vf4_online_choose();
 	for (int pl = 0; pl < 2; pl++)
 	{
 		int k = strlen(READER[pl].load), yes = asking(&sure[pl]), yes_password = asking(&sure_password[pl]);
@@ -257,7 +271,8 @@ void vf4_options_confstr(char *confstr, int max)
 	}
 	if (page > '9') return;
 
-	int k = snprintf(add, sizeof(add), "P%c,Virtua Fighter 4 FT;P%c-,Used from the next start:;", page, page);
+	int k = online_line(add, sizeof(add));
+	k += snprintf(add + k, sizeof(add) - k, "P%c,Virtua Fighter 4 FT;P%c-,Used from the next start:;", page, page);
 	for (int i = 0; i < N; i++) k += snprintf(add + k, sizeof(add) - k, "P%c%s", page, OPT[i].line);
 
 	if (page < '8') k += card_pages(add + k, sizeof(add) - k, page + 1);

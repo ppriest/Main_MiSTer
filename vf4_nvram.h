@@ -14,6 +14,11 @@ int vf4_card_in(int player);		// 1 up; 0 none
 enum { VF4_STAYS = 1, VF4_COMES = 2 };
 int vf4_card_asked(int player);		// the game has not acted on the last ask yet
 int vf4_card_state(int player);		// the card in is in play; one is about to go in
+// the online lobby: where the game is. The game has the same (vf4_lobby.h)
+enum { VF4_ONLINE_NO, VF4_ONLINE_ALONE, VF4_ONLINE_LOBBY, VF4_ONLINE_MATCH };
+int vf4_online();
+void vf4_online_choose();		// in it, or out
+
 uint32_t vf4_nvram_seq();		// another when the block is
 void vf4_card_ask(int player, int what);
 

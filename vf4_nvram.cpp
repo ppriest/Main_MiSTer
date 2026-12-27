@@ -34,7 +34,9 @@ struct shared				// vf4_save.c has the same
 	volatile uint32_t in[2];	// the card in each reader, 1 up; 0 none
 	volatile uint32_t state[2];	// of each reader: VF4_STAYS, VF4_COMES
 	uint32_t own;			// 1: the game keeps the block in a file of its own, and nothing is saved here
-	uint32_t spare;
+	volatile uint16_t online_ask;	// another each time the online line is chosen
+	volatile uint8_t online_done;
+	volatile uint8_t online;	// the game's: VF4_ONLINE_*
 	uint8_t block[SIZE];
 	struct vf4_site site[2];	// each player's login for VF.NET's site, while the game has it shown
 	char url[64];			// of the site
@@ -159,6 +161,16 @@ const char *vf4_site_url()
 int vf4_card_asked(int player)
 {
 	return now->ask[player] != now->done[player];
+}
+
+int vf4_online()
+{
+	return now->online;
+}
+
+void vf4_online_choose()
+{
+	now->online_ask++;
 }
 
 uint32_t vf4_nvram_seq()
